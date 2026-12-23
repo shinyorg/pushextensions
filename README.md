@@ -4,7 +4,8 @@ Server-side push notification dispatch for .NET. Provider-agnostic core with tra
 (direct, `.p8`/ES256 over HTTP/2), **FCM** (HTTP v1), **Web Push** (VAPID +
 RFC 8291) and **WNS** (Windows, modern Windows App SDK / Entra auth). Structured targeting, topics,
 interceptors, lifecycle event receivers, dead-token pruning, multi-app keyed registration, runtime
-static/dynamic (multi-tenant) configuration, metrics + tracing. AOT/trim friendly
+static/dynamic (multi-tenant) configuration, APNs Live Activity broadcast channels, location query pushes
+("where is this device right now?"), metrics + tracing. AOT/trim friendly
 (verified by a native-AOT smoke test).
 
 See [`samples/Push.Api`](./samples/Push.Api) for a runnable ASP.NET Core API with a Scalar UI.
@@ -13,6 +14,7 @@ See [`samples/Push.Api`](./samples/Push.Api) for a runnable ASP.NET Core API wit
 |---|---|
 | `Shiny.Extensions.Push` | core (manager, in-memory repo, debug provider) **plus the built-in APNs, FCM, Web Push and WNS transports** |
 | `Shiny.Extensions.Push.DocumentDb` | persistence over any Shiny.DocumentDb backend |
+| `Shiny.Extensions.Push.AspNetCore` | ASP.NET Core endpoints - `MapLocationQueryReplies` |
 
 > The four transports ship **in the core package** — there are no separate `*.Apns` / `*.Fcm` /
 > `*.WebPush` / `*.Wns` packages. Each still lives in its own namespace (`Shiny.Extensions.Push.Apns`,
@@ -312,6 +314,77 @@ await pushManager.SubscribeToTopic("<token>", DevicePlatform.iOS, "sports");
 await pushManager.SendToTopic("sports", new PushNotification { Title = "Goal!" });
 await pushManager.UnsubscribeFromTopic("<token>", DevicePlatform.iOS, "sports");
 ```
+
+## Live Activity broadcast channels (APNs, iOS 18+)
+
+One push to a channel updates every Live Activity subscribed to it (sports scores, transit arrivals) instead
+of one push per activity token. `AddApns` (any overload) registers `IApnsBroadcastService`, which uses the
+same `.p8` credentials:
+
+```csharp
+using Shiny.Extensions.Push.Apns;
+
+var channelId = await broadcast.CreateChannel(ApnsChannelStoragePolicy.NoMessageStored);
+// hand channelId to the app - Shiny.Mobile.LiveActivities: LiveActivityRequest.ChannelId (RequestPushToken = false)
+
+var result = await broadcast.Broadcast(channelId, new LiveActivityBroadcast
+{
+    ContentState = """{"title":"2-1","body":"3rd period","data":{}}""",   // the widget's ContentState JSON
+    AlertTitle = "Goal!"
+});
+
+IReadOnlyList<string> all = await broadcast.ListChannels();
+ApnsChannelInfo? info = await broadcast.GetChannel(channelId);
+await broadcast.DeleteChannel(channelId);
+```
+
+- Channel management goes to Apple's management host (`api-manage-broadcast.push.apple.com:2196`, sandbox
+  `api-manage-broadcast.sandbox.push.apple.com:2195`); broadcasts go to `POST /4/broadcasts/apps/{bundleId}` on
+  the regular APNs host with `apns-channel-id` + `apns-push-type: liveactivity`. Channels are per environment.
+- `Expiration` null sends `apns-expiration: 0`, which a `NoMessageStored` channel requires.
+- Every method takes an optional `environment` and `appId` (the keyed `AddApns("key", …)` app, or an app from
+  your `IPushConfigurationProvider`). Management failures throw `ApnsChannelException`; `Broadcast` returns an
+  `ApnsBroadcastResult` and never throws for an APNs rejection.
+- Enable broadcast for the app id in the Apple Developer portal first.
+
+## Location queries ("where is this device right now?")
+
+The server half of [Shiny.Locations.Push](https://shinylib.net/client/locations/): a push asks a device for its
+location and the device POSTs it back to a signed, expiring URL - no UI, no stored credentials on the device.
+
+```csharp
+using Shiny.Extensions.Push.Location;
+
+services.AddPushNotifications(push =>
+{
+    push.AddApns(o => { /* … */ });
+    push.AddFcm(o => { /* … */ });
+    push.AddLocationQueries(o =>
+    {
+        o.ReplyBaseUri = new Uri("https://api.example.com/location-replies");
+        o.SigningKey = Convert.FromBase64String(config["LocationQueries:Key"]!);   // >= 32 bytes
+    });
+    push.AddLocationReplyHandler<SaveLastKnownLocation>();   // optional - every accepted reply
+});
+
+app.MapLocationQueryReplies("/location-replies");   // Shiny.Extensions.Push.AspNetCore
+
+// iOS: DeviceToken is the *location push* token (startMonitoringLocationPushes), not the regular one
+LocationReply? reply = await locationQueries.Ask(target, TimeSpan.FromSeconds(30));
+if (reply?.Outcome == LocationReplyOutcome.Ok)
+    Console.WriteLine($"{reply.Latitude}, {reply.Longitude} ±{reply.HorizontalAccuracy} m");
+```
+
+- **iOS** gets `apns-push-type: location`, topic `{bundleId}.location-query`, priority 10 and
+  `{"aps":{}, "shinyLocationQueryId", "shinyLocationQueryReplyUri", …extra}`. The app needs Apple's
+  `com.apple.developer.location.push` entitlement (granted on request) and Always location access.
+- **Android** gets a data-only, high-priority FCM message with the same keys.
+- The reply URL is `{base}?q={queryId}&exp={unixSeconds}&sig={base64url(HMACSHA256(key, queryId + "." + exp))}`,
+  verified in constant time; the endpoint answers 204 (accepted or duplicate), 403 (bad signature), 410
+  (expired), 400 / 415 (malformed). Replies are de-duplicated on the query id.
+- `Ask` correlates in memory, so the reply must reach the same instance (sticky routing), or use
+  `SendLocationQuery` + an `ILocationReplyHandler` backed by shared storage. Location queries go straight to
+  the APNs / FCM provider - not through the repository, interceptors or metrics.
 
 ## Metrics & tracing
 

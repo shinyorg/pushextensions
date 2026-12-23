@@ -9,6 +9,7 @@
     </Folder>
     <Project Path="samples/AotSmokeTest/AotSmokeTest.csproj" />
     <Project Path="samples/Push.Api/Push.Api.csproj" />
+    <Project Path="src/Shiny.Extensions.Push.AspNetCore/Shiny.Extensions.Push.AspNetCore.csproj" />
     <Project Path="src/Shiny.Extensions.Push.DocumentDb/Shiny.Extensions.Push.DocumentDb.csproj" />
     <Project Path="src/Shiny.Extensions.Push/Shiny.Extensions.Push.csproj" />
     <Project Path="tests/Shiny.Extensions.Push.Tests/Shiny.Extensions.Push.Tests.csproj" />

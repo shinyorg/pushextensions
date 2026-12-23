@@ -45,8 +45,9 @@ static class ApnsSender
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
         request.Headers.TryAddWithoutValidation("authorization", $"bearer {jwt}");
-        request.Headers.TryAddWithoutValidation("apns-topic", apple?.TopicOverride ?? options.BundleId);
-        request.Headers.TryAddWithoutValidation("apns-push-type", apple?.PushTypeOverride ?? (silent ? "background" : "alert"));
+        var pushType = apple?.PushTypeOverride ?? (silent ? "background" : "alert");
+        request.Headers.TryAddWithoutValidation("apns-topic", apple?.TopicOverride ?? DefaultTopic(options.BundleId, pushType));
+        request.Headers.TryAddWithoutValidation("apns-push-type", pushType);
 
         // Background pushes must be priority 5.
         var priority = silent || notification.Priority == PushPriority.Normal ? "5" : "10";
@@ -69,6 +70,15 @@ static class ApnsSender
         var reason = ParseReason(body);
         return MapFailure(registration, response.StatusCode, reason, onProviderTokenRejected, logger);
     }
+
+
+    // Push types Apple routes to a topic other than the bundle id. A location query (Core Location's location push
+    // service extension) goes to "<bundle>.location-query".
+    internal static string DefaultTopic(string bundleId, string pushType) => pushType switch
+    {
+        "location" => bundleId + ".location-query",
+        _ => bundleId
+    };
 
 
     static PushDeliveryResult MapFailure(DeviceRegistration registration, HttpStatusCode status, string? reason, Action onProviderTokenRejected, ILogger logger)
@@ -96,7 +106,7 @@ static class ApnsSender
     }
 
 
-    static string? ParseReason(string body)
+    internal static string? ParseReason(string body)
     {
         if (string.IsNullOrWhiteSpace(body))
             return null;

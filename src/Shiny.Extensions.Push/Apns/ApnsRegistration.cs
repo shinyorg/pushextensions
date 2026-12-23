@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Shiny.Extensions.Push;
@@ -35,6 +36,7 @@ public static class ApnsRegistration
             });
 
         builder.Services.AddSingleton<IPushProvider, ApnsTenantProvider>();
+        AddApnsServices(builder.Services);
         return builder;
     }
 
@@ -83,6 +85,16 @@ public static class ApnsRegistration
             sp.GetRequiredService<ILogger<ApnsProvider>>()
         ));
 
+        AddApnsServices(builder.Services);
         return builder;
+    }
+
+
+    // Services that sit beside the per-device providers and resolve credentials per app: broadcast channels
+    // (IApnsBroadcastService). Registered once whichever AddApns overload(s) ran.
+    static void AddApnsServices(IServiceCollection services)
+    {
+        services.TryAddSingleton<ApnsCredentialResolver>();
+        services.TryAddSingleton<IApnsBroadcastService, ApnsBroadcastService>();
     }
 }

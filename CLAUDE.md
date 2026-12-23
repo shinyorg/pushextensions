@@ -22,6 +22,7 @@ dotnet test             # xUnit suite (tests/Shiny.Extensions.Push.Tests)
 |---|---|
 | `src/Shiny.Extensions.Push` | **Everything except persistence**: models, interfaces, orchestrator, builder/DI, in-memory repo, debug provider, metrics, tracing — **and the APNs, FCM, Web Push and WNS transports** (each in its own `Apns/` `Fcm/` `WebPush/` `Wns/` folder + namespace). Implementations sit in the `Infrastructure/` folder / `Shiny.Extensions.Push.Infrastructure` namespace. |
 | `src/Shiny.Extensions.Push.DocumentDb` | `IPushRepository` backed by Shiny.DocumentDb (any provider) — separate because it pulls a third-party dependency |
+| `src/Shiny.Extensions.Push.AspNetCore` | ASP.NET Core endpoints (`MapLocationQueryReplies`) — separate so the core stays free of the ASP.NET Core framework reference |
 | `samples/Push.Api` | ASP.NET Core minimal API + Scalar UI (debug provider, in-memory) |
 | `samples/AotSmokeTest` | Native-AOT console exercising core + all 4 providers (CI hardening) |
 | `tests/Shiny.Extensions.Push.Tests` | xUnit tests (manager, metrics, multi-key, topics, tracing, APNs/FCM/WebPush/WNS HTTP + crypto, SQLite integration) |
@@ -299,6 +300,50 @@ delivery. Registered additively via `IPushBuilder.AddEventReceiver<T>()` (as `IE
   `OnBatchFinished` `PushSendResult` (`Skipped` / `Failed` counts). Per-device hooks run under the send's
   bounded concurrency, so implementations must be thread-safe.
 
+### 19. APNs broadcast channels (Live Activities, iOS 18). (2026-12-23)
+`IApnsBroadcastService` (`Apns/ApnsBroadcast.cs`, impl `ApnsBroadcastService`, internal) — create/read/list/delete
+channels and broadcast a Live Activity update/end. Registered by **every** `AddApns` overload (TryAdd), so it works
+for keyed and config-driven apps alike: `ApnsCredentialResolver` prefers a keyed `ApnsJwtProvider` for the app id and
+falls back to `IPushConfigurationProvider` (own JWT reuse map).
+- **Endpoints, checked against Apple's docs (2026-12):** management host `api-manage-broadcast.push.apple.com:2196`
+  / `api-manage-broadcast.sandbox.push.apple.com:2195`; `POST|GET|DELETE /1/apps/{bundleId}/channels` (channel id in
+  the `apns-channel-id` header both ways; create body `{"message-storage-policy":0|1,"push-type":"LiveActivity"}`,
+  201), `GET /1/apps/{bundleId}/all-channels` → `{"channels":[…]}`. Broadcast: `POST /4/broadcasts/apps/{bundleId}`
+  on the regular APNs host with `apns-channel-id`, `apns-push-type: liveactivity`, `apns-priority`, and a
+  **required** `apns-expiration` (we send 0 unless set — a nonzero value is rejected on a No-Message-Stored channel).
+  No `apns-topic`. Success returns `apns-request-id` + `apns-unique-id`. Apple's broadcast page samples use an
+  `api-broadcast.sandbox.push.apple.com` host that its connection section doesn't list; we follow the documented
+  `api[.sandbox].push.apple.com`.
+- Management failures throw `ApnsChannelException` (404 → null/false for get/delete); `Broadcast` returns a result
+  and never throws for a rejection, like the per-device sends. `content-state` is raw JSON (`WriteRawValue`, so a
+  malformed string throws before reaching APNs).
+- **Overlap with the unmerged `origin/liveactivity` WIP branch:** it has its own `ApnsBroadcastClient`
+  (`ApnsChannelStoragePolicy.NoStorage/Store`, `ApnsBroadcastResult` record) with bugs against Apple's docs (create
+  path missing `/channels`, sandbox port 2196 instead of 2195, no `apns-expiration`, an `apns-topic` broadcasts don't
+  use). When that branch lands, keep this service and drop the client; the event enum here is
+  `LiveActivityBroadcastEvent` so it doesn't collide with the branch's root-namespace `LiveActivityEvent`.
+
+### 20. Location query pushes (server half of Shiny.Locations.Push). (2026-12-23)
+`ILocationQueryService` (`Location/`, namespace `Shiny.Extensions.Push.Location`) via `IPushBuilder.AddLocationQueries`.
+The wire contract is shared with the client package — change both together:
+- iOS: `apns-push-type: location`, topic `{bundleId}.location-query` (`ApnsSender.DefaultTopic` derives it whenever the
+  push type is `location`), priority 10, body `{"aps":{}, shinyLocationQueryId, shinyLocationQueryReplyUri, …extra}`,
+  sent to the **location push token** (distinct from the regular token). Android: data-only HIGH FCM message, same
+  keys. `LocationQueryPush.CreateNotification` builds a plain `PushNotification`, so the existing APNs/FCM builders
+  produce both payloads — no transport-specific code beyond the topic.
+- Reply: `POST {replyUri}` camelCase `LocationReply` (source-gen `LocationQueryJsonContext`, string enum outcome).
+  Reply URL `?q=&exp=&sig=base64url(HMACSHA256(key, utf8(q + "." + exp)))` (`LocationQuerySigner`): signature checked
+  first with `FixedTimeEquals` (a non-base64url sig is `InvalidSignature`, never an exception), then expiry.
+- **Sends bypass `IPushManager`** — the target's token isn't a repository registration on iOS, so the service picks the
+  `IPushProvider` that `CanDeliver` and calls it directly (no interceptors/metrics/pruning). Only iOS/Android targets.
+- **Correlation is in memory** (pending `TaskCompletionSource` per query id, accepted ids remembered until their URL
+  expires for de-dupe). Multi-instance servers need sticky routing or `ILocationReplyHandler` + shared storage.
+  `TimeProvider` is injected (tests swap it).
+- **ASP.NET Core lives in a new `Shiny.Extensions.Push.AspNetCore` package** (FrameworkReference) so the core keeps
+  no ASP.NET dependency. The endpoint is a hand-written `RequestDelegate` (no minimal-API parameter binding → AOT-safe
+  without the request delegate generator) and is `AllowAnonymous` — the signed URL is the credential. 204 for
+  accepted/duplicate (a retrying device must get 2xx), 403 bad signature, 410 expired, 400 malformed, 415 not JSON.
+
 ## Roadmap / known gaps (not yet built)
 
 - **DocumentDb read pushdown beyond UserIdentifier/AppId** — tags/topics/platform still filter in-process.
@@ -318,6 +363,7 @@ delivery. Registered additively via `IPushBuilder.AddEventReceiver<T>()` (as `IE
 - ✅ **WNS / Windows provider** (decision 16).
 - ✅ **Runtime configuration provider — static + dynamic multi-tenancy** (decision 17, `IPushConfigurationProvider`).
 - ✅ **Event receivers — read-only lifecycle observers** (decision 18, `IPushEventReceiver`).
+- ✅ **APNs broadcast channels** (decision 19, `IApnsBroadcastService`) · **Location query pushes** (decision 20).
 
 ## CI / GitHub Actions
 

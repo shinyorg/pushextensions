@@ -19,11 +19,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Shiny.Extensions.Push\Shiny.Extensions.Push.csproj" />
+    <ProjectReference Include="..\..\src\Shiny.Extensions.Push.AspNetCore\Shiny.Extensions.Push.AspNetCore.csproj" />
     <ProjectReference Include="..\..\src\Shiny.Extensions.Push.DocumentDb\Shiny.Extensions.Push.DocumentDb.csproj" />
   </ItemGroup>
 

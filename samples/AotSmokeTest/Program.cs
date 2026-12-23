@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Shiny.Extensions.Push;
 using Shiny.Extensions.Push.Apns;
 using Shiny.Extensions.Push.Fcm;
+using Shiny.Extensions.Push.Location;
 using Shiny.Extensions.Push.WebPush;
 using Shiny.Extensions.Push.Wns;
 
@@ -40,6 +41,12 @@ services.AddPushNotifications(push =>
         o.ClientId = "22222222-2222-2222-2222-222222222222";
         o.ClientSecret = "smoke-secret";
     });
+
+    push.AddLocationQueries(o =>
+    {
+        o.ReplyBaseUri = new Uri("https://smoke.example.com/location-replies");
+        o.SigningKey = RandomNumberGenerator.GetBytes(32);
+    });
 });
 
 await using var provider = services.BuildServiceProvider();
@@ -57,6 +64,21 @@ await manager.RegisterDevice(new DeviceRegistration
 
 var result = await manager.Broadcast(new PushNotification { Title = "AOT", Message = "smoke" });
 Console.WriteLine($"broadcast: total={result.Total} sent={result.Sent} failed={result.Failed}");
+// Broadcast channels + location queries: resolve the services, build a payload, round-trip the signed reply URL
+// and the source-generated reply JSON.
+_ = provider.GetRequiredService<IApnsBroadcastService>();
+var locations = provider.GetRequiredService<ILocationQueryService>();
+var replyUri = locations.CreateReplyUri("smoke-query", TimeSpan.FromMinutes(1));
+var reply = System.Text.Json.JsonSerializer.Deserialize(
+    """{"queryId":"smoke-query","outcome":"ok","latitude":1.5,"longitude":2.5,"platform":"ios"}""",
+    LocationQueryJsonContext.Default.LocationReply
+)!;
+var query = System.Web.HttpUtility.ParseQueryString(replyUri.Query);
+var status = await locations.AcceptReply(query["q"], query["exp"], query["sig"], reply);
+Console.WriteLine($"location reply: {status} ({reply.Outcome})");
+if (status != LocationReplyStatus.Accepted)
+    return 1;
+
 Console.WriteLine("AOT smoke test OK");
 return 0;
 

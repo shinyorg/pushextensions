@@ -89,7 +89,10 @@ public record ApplePushOptions
     /// </summary>
     public string? TopicOverride { get; init; }
 
-    /// <summary>Overrides <c>apns-push-type</c> (e.g. "voip", "background"). Defaults are inferred.</summary>
+    /// <summary>
+    /// Overrides <c>apns-push-type</c> (e.g. "voip", "background"). Defaults are inferred. <c>"location"</c> also
+    /// defaults the topic to <c>{bundleId}.location-query</c> (see <c>ILocationQueryService</c>).
+    /// </summary>
     public string? PushTypeOverride { get; init; }
 }
 
